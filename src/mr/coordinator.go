@@ -88,6 +88,23 @@ func (c *Coordinator) GetTask(args *GetTaskReq, reply *GetTaskResp) error {
 	return nil
 }
 
+func (c *Coordinator) Report(args *ReportReq, reply *ReportResp) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if args.TaskType == MapTask {
+		c.mapTasks[args.TaskID].state = done
+		return nil
+	}
+
+	if args.TaskType == ReduceTask {
+		c.reduceTasks[args.TaskID].state = done
+		return nil
+	}
+
+	return nil
+}
+
 // start a thread that listens for RPCs from worker.go
 func (c *Coordinator) server(sockname string) {
 	rpc.Register(c)
@@ -103,11 +120,16 @@ func (c *Coordinator) server(sockname string) {
 // main/mrcoordinator.go calls Done() periodically to find out
 // if the entire job has finished.
 func (c *Coordinator) Done() bool {
-	ret := false
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
-	// if all task done.
+	for _, task := range c.reduceTasks {
+		if task.state != done {
+			return false
+		}
+	}
 
-	return ret
+	return true
 }
 
 // create a Coordinator.
@@ -116,7 +138,15 @@ func (c *Coordinator) Done() bool {
 func MakeCoordinator(sockname string, files []string, nReduce int) *Coordinator {
 	c := Coordinator{}
 
-	// Your code here.
+	c.files = files
+	c.nReduce = nReduce
+	c.nMap = len(files)
+
+	mapTasks := make([]Task, c.nMap)
+	reduceTasks := make([]Task, c.nReduce)
+
+	c.mapTasks = mapTasks
+	c.reduceTasks = reduceTasks
 
 	c.server(sockname)
 	return &c
