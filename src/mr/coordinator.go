@@ -6,20 +6,85 @@ import (
 	"net/http"
 	"net/rpc"
 	"os"
+	"sync"
+	"time"
 )
 
-type Coordinator struct {
-	// Your definitions here.
+const (
+	idle = iota
+	processing
+	done
+)
 
+type Task struct {
+	state     int // idle, processing, done
+	startTime time.Time
 }
 
-// Your code here -- RPC handlers for the worker to call.
+type Coordinator struct {
+	files       []string
+	nMap        int // len(files)
+	nReduce     int
+	mapTasks    []Task
+	reduceTasks []Task
+	mu          sync.Mutex
+}
 
-// an example RPC handler.
-//
-// the RPC argument and reply types are defined in rpc.go.
-func (c *Coordinator) Example(args *ExampleArgs, reply *ExampleReply) error {
-	reply.Y = args.X + 1
+func (c *Coordinator) GetTask(args *GetTaskReq, reply *GetTaskResp) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// All Task Done?
+	flag := true
+
+	for index, mapTask := range c.mapTasks {
+		if mapTask.state == idle || (mapTask.state == processing && time.Since(mapTask.startTime) > 10*time.Second) {
+			c.mapTasks[index].state = processing
+			c.mapTasks[index].startTime = time.Now()
+
+			reply.TaskType = MapTask
+			reply.FileName = c.files[index]
+			reply.TaskID = index
+			reply.NReduce = c.nReduce
+			reply.NMap = len(c.files)
+			return nil
+		}
+
+		if mapTask.state == processing {
+			flag = false
+			continue
+		}
+	}
+
+	if !flag {
+		reply.TaskType = WaitTask
+		return nil
+	}
+
+	for index, reduceTask := range c.reduceTasks {
+		if reduceTask.state == idle || (reduceTask.state == processing && time.Since(reduceTask.startTime) > 10*time.Second) {
+			c.reduceTasks[index].state = processing
+			c.reduceTasks[index].startTime = time.Now()
+
+			reply.TaskType = ReduceTask
+			reply.TaskID = index
+			reply.NReduce = c.nReduce
+			reply.NMap = len(c.files)
+			return nil
+		}
+
+		if reduceTask.state == processing {
+			flag = false
+			continue
+		}
+	}
+
+	if !flag {
+		reply.TaskType = WaitTask
+		return nil
+	}
+
+	reply.TaskType = ExitTask
 	return nil
 }
 
