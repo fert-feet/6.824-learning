@@ -1,8 +1,10 @@
 package mr
 
 import (
+	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"log"
 	"net/rpc"
 	"os"
@@ -37,31 +39,60 @@ func Worker(sockname string, mapf func(string, string) []KeyValue,
 
 }
 
-// example function to show how to make an RPC call to the coordinator.
-//
-// the RPC argument and reply types are defined in rpc.go.
-func CallExample() {
-
-	// declare an argument structure.
-	args := ExampleArgs{}
-
-	// fill in the argument(s).
-	args.X = 99
-
-	// declare a reply structure.
-	reply := ExampleReply{}
-
-	// send the RPC request, wait for the reply.
-	// the "Coordinator.Example" tells the
-	// receiving server that we'd like to call
-	// the Example() method of struct Coordinator.
-	ok := call("Coordinator.Example", &args, &reply)
-	if ok {
-		// reply.Y should be 100.
-		fmt.Printf("reply.Y %v\n", reply.Y)
-	} else {
-		fmt.Printf("call failed!\n")
+func writeAtomic(finalName string, write func(w io.Writer) error) error {
+	f, err := os.CreateTemp(".", "strtmp.*")
+	if err != nil {
+		return err
 	}
+
+	defer os.Remove(f.Name())
+	defer f.Close()
+
+	if err := write(f); err != nil {
+		return err
+	}
+
+	if err := f.Close(); err != nil {
+		return err
+	}
+
+	return os.Rename(f.Name(), finalName)
+}
+
+func doMap(reply GetTaskResp, mapf func(string, string) []KeyValue) error {
+	content, err := os.ReadFile(reply.FileName)
+	if err != nil {
+		return err
+	}
+
+	buckets := make([][]KeyValue, reply.NReduce)
+
+	kvs := mapf(reply.FileName, string(content))
+	for _, kv := range kvs {
+		y := ihash(kv.Key) % reply.NReduce
+		buckets[y] = append(buckets[y], kv)
+	}
+
+	for y := range buckets {
+		if len(buckets[y]) == 0 {
+			continue
+		}
+		err := writeAtomic(fmt.Sprintf("mr-%d-%d", reply.TaskID, y), func(w io.Writer) error {
+			enc := json.NewEncoder(w)
+
+			for _, kv := range buckets[y] {
+				if err := enc.Encode(&kv); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // send an RPC request to the coordinator, wait for the response.
