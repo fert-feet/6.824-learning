@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/rpc"
 	"os"
+	"time"
 )
 
 // Map functions return a slice of KeyValue.
@@ -29,14 +30,36 @@ var coordSockName string // socket for coordinator
 // main/mrworker.go calls this function.
 func Worker(sockname string, mapf func(string, string) []KeyValue,
 	reducef func(string, []string) string) {
-
 	coordSockName = sockname
 
-	// Your worker implementation here.
+	for {
+		resp := GetTaskResp{}
 
-	// uncomment to send the Example RPC to the coordinator.
-	// CallExample()
+		if !call("Coordinator.GetTask", &GetTaskReq{}, &resp) {
+			return
+		}
 
+		switch resp.TaskType {
+		case MapTask:
+			doMap(resp, mapf)
+			report(MapTask, resp.TaskID)
+		case ReduceTask:
+			doReduce(resp, reducef)
+			report(ReduceTask, resp.TaskID)
+		case WaitTask:
+			time.Sleep(time.Second)
+		case ExitTask:
+			return
+		}
+	}
+}
+
+func report(taskType int, taskId int) {
+	req := ReportReq{}
+	req.TaskID = taskId
+	req.TaskType = taskType
+
+	call("Coordinator.Report", &req, &ReportResp{})
 }
 
 func writeAtomic(finalName string, write func(w io.Writer) error) error {
@@ -59,6 +82,12 @@ func writeAtomic(finalName string, write func(w io.Writer) error) error {
 	return os.Rename(f.Name(), finalName)
 }
 
+func doReduce(reply GetTaskResp, reducef func(string, []string) string) {
+	// for x := range reply.NMap {
+	// 	dec := json.NewDecoder()
+	// }
+}
+
 func doMap(reply GetTaskResp, mapf func(string, string) []KeyValue) error {
 	content, err := os.ReadFile(reply.FileName)
 	if err != nil {
@@ -73,6 +102,7 @@ func doMap(reply GetTaskResp, mapf func(string, string) []KeyValue) error {
 		buckets[y] = append(buckets[y], kv)
 	}
 
+	// 写 mr-maptaskid-桶
 	for y := range buckets {
 		if len(buckets[y]) == 0 {
 			continue
