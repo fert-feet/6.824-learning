@@ -17,6 +17,13 @@ type KeyValue struct {
 	Value string
 }
 
+// 实现 key sort
+type ByKey []KeyValue
+
+func (a ByKey) Len() int           { return len(a) }
+func (a ByKey) Swap(i, j int)      { a[i], a[j] = a[j], a[i] }
+func (a ByKey) Less(i, j int) bool { return a[i].Key < a[j].Key }
+
 // use ihash(key) % NReduce to choose the reduce
 // task number for each KeyValue emitted by Map.
 func ihash(key string) int {
@@ -41,11 +48,13 @@ func Worker(sockname string, mapf func(string, string) []KeyValue,
 
 		switch resp.TaskType {
 		case MapTask:
-			doMap(resp, mapf)
-			report(MapTask, resp.TaskID)
+			if err := doMap(resp, mapf); err == nil {
+				report(MapTask, resp.TaskID)
+			}
 		case ReduceTask:
-			doReduce(resp, reducef)
-			report(ReduceTask, resp.TaskID)
+			if err := doReduce(resp, reducef); err == nil {
+				report(ReduceTask, resp.TaskID)
+			}
 		case WaitTask:
 			time.Sleep(time.Second)
 		case ExitTask:
@@ -82,10 +91,69 @@ func writeAtomic(finalName string, write func(w io.Writer) error) error {
 	return os.Rename(f.Name(), finalName)
 }
 
-func doReduce(reply GetTaskResp, reducef func(string, []string) string) {
-	// for x := range reply.NMap {
-	// 	dec := json.NewDecoder()
-	// }
+func doReduce(reply GetTaskResp, reducef func(string, []string) string) error {
+	allKVs := []KeyValue{}
+
+	for x := range reply.NMap {
+		fileName := fmt.Sprintf("mr-%d-%d", x, reply.TaskID)
+
+		r, err := os.Open(fileName)
+
+		if err != nil && os.IsNotExist(err) {
+			continue
+		}
+
+		if err != nil {
+			return err
+		}
+
+		dec := json.NewDecoder(r)
+		for {
+			var kv KeyValue
+			if err := dec.Decode(&kv); err != nil {
+				break
+			}
+
+			allKVs = append(allKVs, kv)
+		}
+
+		r.Close()
+	}
+
+	mapKV := collectKeyValues(allKVs)
+	resKVs := []KeyValue{}
+
+	for k, v := range mapKV {
+		kv := KeyValue{k, reducef(k, v)}
+		resKVs = append(resKVs, kv)
+	}
+
+	err := writeAtomic(fmt.Sprintf("mr-out-%d", reply.TaskID), func(w io.Writer) error {
+
+		for _, kv := range resKVs {
+			if _, err := fmt.Fprintf(w, "%v %v\n", kv.Key, kv.Value); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	})
+
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func collectKeyValues(kvs []KeyValue) map[string][]string {
+	resMap := map[string][]string{}
+
+	for _, kv := range kvs {
+		resMap[kv.Key] = append(resMap[kv.Key], kv.Value)
+	}
+
+	return resMap
 }
 
 func doMap(reply GetTaskResp, mapf func(string, string) []KeyValue) error {
