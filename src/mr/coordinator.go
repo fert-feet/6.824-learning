@@ -30,7 +30,7 @@ type Coordinator struct {
 	mu          sync.Mutex
 }
 
-func (c *Coordinator) GetTask(args GetTaskReq, reply *GetTaskResp) error {
+func (c *Coordinator) GetTask(args *GetTaskReq, reply *GetTaskResp) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
